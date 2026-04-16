@@ -2,7 +2,7 @@
 
 **Date:** 2026-04-16
 **Repo:** [examples/capsule-demo](../examples/capsule-demo)
-**Plan:** [add-notifications-plan.md](../examples/capsule-demo/plans/add-notifications-plan.md)
+**Plan:** Lives in the Orchestra repo at `plans/case-study-add-notifications-plan.md` (sibling to the architecture repo). Kept there as a worked Tier 1b example rather than as repo-history clutter inside the demo.
 **Commits:** `72d0412` (Phase 1) → `2e2d756` (Phase 2) → `fbf521d` (Phase 3) → `99d375c` (Phase 4)
 **Final test count:** 41/41 passing
 **Honesty disclaimer:** This is the first end-to-end test of the manifesto. It was driven by a human + Claude pair, not the (still-untested) `capsule-ai-software-factory`. Any patterns the factory will eventually generate need to match what is documented here.
