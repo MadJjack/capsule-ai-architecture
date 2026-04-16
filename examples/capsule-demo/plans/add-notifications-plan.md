@@ -1,6 +1,6 @@
 # Task Plan: Add NotificationManagement Capsule
 
-**Status:** APPROVED
+**Status:** DONE — see [docs/case-study-notifications.md](../../../docs/case-study-notifications.md) for findings.
 **Date:** 2026-04-16
 **Capsule:** NotificationManagement (new)
 **Tier:** 1b — Bootstrap (new capsule + one host registration)
