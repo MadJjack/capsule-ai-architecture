@@ -13,3 +13,12 @@ ehthumbs.db
 # Temp
 *.tmp
 *.bak
+
+# .NET (examples/)
+bin/
+obj/
+*.user
+*.suo
+[Dd]ebug/
+[Rr]elease/
+TestResults/

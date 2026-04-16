@@ -102,6 +102,7 @@ Substitute `import` for `using`, `npm` for `NuGet`, `@deprecated` for `[Obsolete
 | [`docs/agent-tiers.md`](./docs/agent-tiers.md) | AI agent tier definitions, sequencing guide, and escalation flowchart |
 | [`docs/comparisons.md`](./docs/comparisons.md) | How CAPSULE compares to Clean Architecture and Vertical Slice |
 | [`docs/example.md`](./docs/example.md) | Concrete worked example: OrderProcessing capsule end-to-end (C#) |
+| [`examples/capsule-demo/`](./examples/capsule-demo/) | Runnable C#/.NET demo: two capsules, one shared event, NetArchTest-enforced boundaries |
 | [`docs/stacks/typescript.md`](./docs/stacks/typescript.md) | TypeScript / Node.js translation of the CAPSULE pattern |
 | [`prompts/tier1-capsule-agent.md`](./prompts/tier1-capsule-agent.md) | Copy-paste prompt: Capsule-Scoped Agent |
 | [`prompts/tier1b-bootstrap-agent.md`](./prompts/tier1b-bootstrap-agent.md) | Copy-paste prompt: New Capsule Bootstrap Agent |
