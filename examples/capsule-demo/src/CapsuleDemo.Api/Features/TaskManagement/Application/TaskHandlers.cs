@@ -1,5 +1,6 @@
 using CapsuleDemo.Api.Features.TaskManagement.Contracts;
 using CapsuleDemo.Api.Features.TaskManagement.Domain;
+using CapsuleDemo.Shared.Contracts.Events;
 using CapsuleDemo.Shared.Contracts.Interfaces;
 using MediatR;
 
@@ -11,11 +12,15 @@ namespace CapsuleDemo.Api.Features.TaskManagement.Application;
 /// Validation enforced by ValidationBehavior via CreateTaskValidator.
 /// Reads project existence from the local ProjectSummaryForTasks read model —
 /// never queries ProjectManagement directly.
+/// Publishes TaskCreatedEvent on success — fire-and-forget via the in-process
+/// publisher; consumers (NotificationManagement) react asynchronously and
+/// independently. A handler failure does NOT roll back task creation.
 /// </summary>
 public sealed class CreateTaskHandler(
     ITaskRepository taskRepository,
     IProjectSummaryStore projectSummaryStore,
-    ICurrentUser currentUser)
+    ICurrentUser currentUser,
+    IEventPublisher eventPublisher)
     : IRequestHandler<CreateTaskCommand, Guid>
 {
     public async Task<Guid> Handle(CreateTaskCommand command, CancellationToken cancellationToken)
@@ -27,6 +32,15 @@ public sealed class CreateTaskHandler(
 
         var task = TaskItem.Create(command.Title, command.ProjectId, currentUser.UserId);
         await taskRepository.AddAsync(task, cancellationToken);
+
+        await eventPublisher.PublishAsync(
+            new TaskCreatedEvent(
+                TaskId: task.Id,
+                ProjectId: task.ProjectId,
+                Title: task.Title,
+                AssigneeId: task.AssigneeId,
+                OccurredAt: task.CreatedAt),
+            cancellationToken);
 
         return task.Id;
     }

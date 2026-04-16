@@ -17,7 +17,7 @@ public static class TaskManagementCapsule
         Name: "TaskManagement",
         Status: CapsuleStatus.Active,
         HttpRoutes: ["POST /tasks", "GET /tasks/by-project/{projectId}"],
-        PublishedEvents: [],
+        PublishedEvents: [typeof(TaskCreatedEvent)],
         ConsumedEvents: [typeof(ProjectCreatedEvent)]);
 
     public static IServiceCollection AddTaskManagement(

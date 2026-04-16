@@ -103,4 +103,52 @@ public sealed class ContractTests
         var prop = typeof(NotificationSentEvent).GetProperty("OccurredAt");
         prop!.PropertyType.Should().Be(typeof(DateTimeOffset));
     }
+
+    // ── TaskCreatedEvent ─────────────────────────────────────────────────────
+    // Published by TaskManagement when a task is created. Consumed by
+    // NotificationManagement in Phase 4.
+
+    [Fact]
+    public void TaskCreatedEvent_IsRecord()
+    {
+        typeof(TaskCreatedEvent).IsValueType.Should().BeFalse();
+        typeof(TaskCreatedEvent).GetProperty("EqualityContract",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Should().NotBeNull(because: "TaskCreatedEvent must be declared as a record");
+    }
+
+    [Fact]
+    public void TaskCreatedEvent_LivesInSharedContracts_NotInAFeatureCapsule()
+    {
+        typeof(TaskCreatedEvent).Namespace
+            .Should().StartWith("CapsuleDemo.Shared",
+                because: "Events are cross-capsule contracts and must reside in Shared, " +
+                         "never inside a feature capsule namespace.");
+    }
+
+    [Fact]
+    public void TaskCreatedEvent_HasRequiredProperties()
+    {
+        var names = typeof(TaskCreatedEvent).GetProperties().Select(p => p.Name).ToHashSet();
+
+        names.Should().Contain("TaskId");
+        names.Should().Contain("ProjectId");
+        names.Should().Contain("Title");
+        names.Should().Contain("AssigneeId");
+        names.Should().Contain("OccurredAt");
+    }
+
+    [Fact]
+    public void TaskCreatedEvent_TaskId_IsGuid()
+    {
+        var prop = typeof(TaskCreatedEvent).GetProperty("TaskId");
+        prop!.PropertyType.Should().Be(typeof(Guid));
+    }
+
+    [Fact]
+    public void TaskCreatedEvent_OccurredAt_IsDateTimeOffset()
+    {
+        var prop = typeof(TaskCreatedEvent).GetProperty("OccurredAt");
+        prop!.PropertyType.Should().Be(typeof(DateTimeOffset));
+    }
 }
