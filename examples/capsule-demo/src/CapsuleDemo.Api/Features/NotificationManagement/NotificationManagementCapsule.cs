@@ -1,7 +1,10 @@
+using CapsuleDemo.Api.Features.NotificationManagement.Api;
+using CapsuleDemo.Api.Features.NotificationManagement.Application;
 using CapsuleDemo.Api.Features.NotificationManagement.Contracts;
 using CapsuleDemo.Api.Features.NotificationManagement.Data;
 using CapsuleDemo.Shared.Contracts;
 using CapsuleDemo.Shared.Contracts.Events;
+using CapsuleDemo.Shared.Contracts.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CapsuleDemo.Api.Features.NotificationManagement;
@@ -10,10 +13,10 @@ public static class NotificationManagementCapsule
 {
     public static CapsuleManifest Manifest => new(
         Name: "NotificationManagement",
-        Status: CapsuleStatus.Stub,
-        HttpRoutes: [],
+        Status: CapsuleStatus.Active,
+        HttpRoutes: ["GET /notifications", "GET /notifications/{id}"],
         PublishedEvents: [typeof(NotificationSentEvent)],
-        ConsumedEvents: []);
+        ConsumedEvents: [typeof(ProjectCreatedEvent)]);
 
     public static IServiceCollection AddNotificationManagement(
         this IServiceCollection services,
@@ -22,10 +25,14 @@ public static class NotificationManagementCapsule
         if (Manifest.Status == CapsuleStatus.Disabled)
             return services;
 
-        // Stub status: register the manifest for discovery, plus a stub repository
-        // so anything resolving INotificationRepository fails fast on writes.
-        // No event consumers, no validators, no endpoints — those land in Phase 2+.
-        services.AddSingleton<INotificationRepository, StubNotificationRepository>();
+        // Internal wiring
+        services.AddSingleton<INotificationRepository, InMemoryNotificationRepository>();
+        services.AddSingleton<INotificationSender, LogNotificationSender>();
+
+        // Event consumer registered here in the consuming capsule — not in the host
+        services.AddSingleton<IEventHandler<ProjectCreatedEvent>, HandleProjectCreatedHandler>();
+
+        // Register manifest for host discovery (GET /capsules)
         services.AddSingleton(Manifest);
 
         return services;
@@ -36,7 +43,7 @@ public static class NotificationManagementCapsule
         if (Manifest.Status == CapsuleStatus.Disabled)
             return app;
 
-        // Stub status: no endpoints to map yet.
+        app.MapNotificationEndpoints();
         return app;
     }
 }
