@@ -1,4 +1,5 @@
 using System.Reflection;
+using CapsuleDemo.Api.Features.NotificationManagement;
 using CapsuleDemo.Api.Features.ProjectManagement;
 using CapsuleDemo.Api.Features.TaskManagement;
 using CapsuleDemo.Shared.Contracts;
@@ -26,12 +27,14 @@ builder.Services.AddSingleton<IEventPublisher, InProcessEventPublisher>();
 // ── Capsule registrations ────────────────────────────────────────────────────
 builder.Services.AddProjectManagement(builder.Configuration);
 builder.Services.AddTaskManagement(builder.Configuration);
+builder.Services.AddNotificationManagement(builder.Configuration);
 
 var app = builder.Build();
 
 // ── Capsule endpoints ────────────────────────────────────────────────────────
 app.MapProjectManagement();
 app.MapTaskManagement();
+app.MapNotificationManagement();
 
 // ── Capsule discovery endpoint ───────────────────────────────────────────────
 // Returns the manifest for every registered capsule.

@@ -55,4 +55,52 @@ public sealed class ContractTests
         var prop = typeof(ProjectCreatedEvent).GetProperty("OccurredAt");
         prop!.PropertyType.Should().Be(typeof(DateTimeOffset));
     }
+
+    // ── NotificationSentEvent ────────────────────────────────────────────────
+    // Published by NotificationManagement after each notification is dispatched.
+    // No consumers in this demo yet — defined here so future consumers depend on
+    // a stable contract from day one.
+
+    [Fact]
+    public void NotificationSentEvent_IsRecord()
+    {
+        typeof(NotificationSentEvent).IsValueType.Should().BeFalse();
+        typeof(NotificationSentEvent).GetProperty("EqualityContract",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Should().NotBeNull(because: "NotificationSentEvent must be declared as a record");
+    }
+
+    [Fact]
+    public void NotificationSentEvent_LivesInSharedContracts_NotInAFeatureCapsule()
+    {
+        typeof(NotificationSentEvent).Namespace
+            .Should().StartWith("CapsuleDemo.Shared",
+                because: "Events are cross-capsule contracts and must reside in Shared, " +
+                         "never inside a feature capsule namespace.");
+    }
+
+    [Fact]
+    public void NotificationSentEvent_HasRequiredProperties()
+    {
+        var names = typeof(NotificationSentEvent).GetProperties().Select(p => p.Name).ToHashSet();
+
+        names.Should().Contain("NotificationId");
+        names.Should().Contain("Recipient");
+        names.Should().Contain("Channel");
+        names.Should().Contain("OccurredAt");
+    }
+
+    [Fact]
+    public void NotificationSentEvent_NotificationId_IsGuid()
+    {
+        var prop = typeof(NotificationSentEvent).GetProperty("NotificationId");
+        prop!.PropertyType.Should().Be(typeof(Guid));
+    }
+
+    [Fact]
+    public void NotificationSentEvent_OccurredAt_IsDateTimeOffset()
+    {
+        var prop = typeof(NotificationSentEvent).GetProperty("OccurredAt");
+        prop!.PropertyType.Should().Be(typeof(DateTimeOffset));
+    }
 }

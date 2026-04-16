@@ -46,4 +46,67 @@ public sealed class BoundaryTests
             because: "ProjectManagement must not reference TaskManagement types directly. " +
                      "Failing types: " + string.Join(", ", result.FailingTypeNames ?? []));
     }
+
+    // ── NotificationManagement boundary checks ───────────────────────────────
+    // Same rule: cross-capsule data flows only through CapsuleDemo.Shared.Contracts.
+
+    [Fact]
+    public void NotificationManagement_HasNoDependencyOn_ProjectManagement()
+    {
+        var result = Types.InAssembly(ApiAssembly)
+            .That()
+            .ResideInNamespace("CapsuleDemo.Api.Features.NotificationManagement")
+            .ShouldNot()
+            .HaveDependencyOn("CapsuleDemo.Api.Features.ProjectManagement")
+            .GetResult();
+
+        result.IsSuccessful.Should().BeTrue(
+            because: "NotificationManagement must not reference ProjectManagement types directly. " +
+                     "Failing types: " + string.Join(", ", result.FailingTypeNames ?? []));
+    }
+
+    [Fact]
+    public void ProjectManagement_HasNoDependencyOn_NotificationManagement()
+    {
+        var result = Types.InAssembly(ApiAssembly)
+            .That()
+            .ResideInNamespace("CapsuleDemo.Api.Features.ProjectManagement")
+            .ShouldNot()
+            .HaveDependencyOn("CapsuleDemo.Api.Features.NotificationManagement")
+            .GetResult();
+
+        result.IsSuccessful.Should().BeTrue(
+            because: "ProjectManagement must not reference NotificationManagement types directly. " +
+                     "Failing types: " + string.Join(", ", result.FailingTypeNames ?? []));
+    }
+
+    [Fact]
+    public void NotificationManagement_HasNoDependencyOn_TaskManagement()
+    {
+        var result = Types.InAssembly(ApiAssembly)
+            .That()
+            .ResideInNamespace("CapsuleDemo.Api.Features.NotificationManagement")
+            .ShouldNot()
+            .HaveDependencyOn("CapsuleDemo.Api.Features.TaskManagement")
+            .GetResult();
+
+        result.IsSuccessful.Should().BeTrue(
+            because: "NotificationManagement must not reference TaskManagement types directly. " +
+                     "Failing types: " + string.Join(", ", result.FailingTypeNames ?? []));
+    }
+
+    [Fact]
+    public void TaskManagement_HasNoDependencyOn_NotificationManagement()
+    {
+        var result = Types.InAssembly(ApiAssembly)
+            .That()
+            .ResideInNamespace("CapsuleDemo.Api.Features.TaskManagement")
+            .ShouldNot()
+            .HaveDependencyOn("CapsuleDemo.Api.Features.NotificationManagement")
+            .GetResult();
+
+        result.IsSuccessful.Should().BeTrue(
+            because: "TaskManagement must not reference NotificationManagement types directly. " +
+                     "Failing types: " + string.Join(", ", result.FailingTypeNames ?? []));
+    }
 }
