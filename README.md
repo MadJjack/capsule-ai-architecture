@@ -8,6 +8,17 @@ CAPSULE is a software architecture pattern designed for modern SaaS platforms wh
 
 ---
 
+## Why this exists
+
+Over the past couple of years, the way we write software has changed. Working with AI day-to-day, our velocity has gone up dramatically — and so has the cost of two things that used to be manageable:
+
+- **Things breaking in unrelated parts of the codebase.** A change in one corner now reaches further than it used to, because the agent touched files across boundaries to make the local task easier.
+- **Architectural consistency.** Each session forgets the previous one's conventions. The codebase slowly stops looking like one author wrote it.
+
+CAPSULE is what came out of rethinking how to write software when AI is a daily participant. The goal is not to slow the AI down — it is to give it a bounded folder where it can move fast without making the next session's job harder.
+
+---
+
 ## The Core Problem
 
 When you let an AI agent work on your codebase with no boundaries, it will:
