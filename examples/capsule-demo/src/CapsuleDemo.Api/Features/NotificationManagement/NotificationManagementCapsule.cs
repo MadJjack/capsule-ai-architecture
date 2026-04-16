@@ -16,7 +16,7 @@ public static class NotificationManagementCapsule
         Status: CapsuleStatus.Active,
         HttpRoutes: ["GET /notifications", "GET /notifications/{id}"],
         PublishedEvents: [typeof(NotificationSentEvent)],
-        ConsumedEvents: [typeof(ProjectCreatedEvent)]);
+        ConsumedEvents: [typeof(ProjectCreatedEvent), typeof(TaskCreatedEvent)]);
 
     public static IServiceCollection AddNotificationManagement(
         this IServiceCollection services,
@@ -29,8 +29,9 @@ public static class NotificationManagementCapsule
         services.AddSingleton<INotificationRepository, InMemoryNotificationRepository>();
         services.AddSingleton<INotificationSender, LogNotificationSender>();
 
-        // Event consumer registered here in the consuming capsule — not in the host
+        // Event consumers registered here in the consuming capsule — not in the host
         services.AddSingleton<IEventHandler<ProjectCreatedEvent>, HandleProjectCreatedHandler>();
+        services.AddSingleton<IEventHandler<TaskCreatedEvent>, HandleTaskCreatedHandler>();
 
         // Register manifest for host discovery (GET /capsules)
         services.AddSingleton(Manifest);
