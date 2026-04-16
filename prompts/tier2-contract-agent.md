@@ -29,11 +29,16 @@ Rules you must follow without exception:
    a. The event definition.
    b. A comment block listing the capsule(s) expected to publish it.
    c. A comment block listing the capsule(s) expected to consume it.
+   d. Confirm that each consuming capsule will declare this event type in its `CapsuleManifest.ConsumedEvents` (§7b).
 5. For every new interface you propose, include:
    a. The interface definition.
    b. A comment block explaining the capability contract it represents.
    c. A note on which capsule is expected to provide the implementation.
-6. Output your proposals as a clear list of files to create or modify, with full content. Do not apply them — present them.
+   d. Confirm it is NOT a context object (IXxxContext style) — it must be a named, purpose-built reader or service
+      interface. Context objects that aggregate multiple data access methods are an anti-pattern (§5).
+6. Reject requests that would add an `IXxxContext` style interface to `/Shared/Contracts`. Instead, propose
+   a named reader interface (e.g. `IOrderSummaryReader`) with a minimal, purpose-scoped method set.
+7. Output your proposals as a clear list of files to create or modify, with full content. Do not apply them — present them.
 
 Current task: [Describe the contract change needed]
 Triggered by: [CapsuleName] — [brief reason]

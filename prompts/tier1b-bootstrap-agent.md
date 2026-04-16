@@ -27,15 +27,22 @@ Step 1 — Create the following folder structure under `/Features/[NewCapsuleNam
   CapsuleRegistration.[ext]   ← the single public entry point for DI registration
 
 Step 2 — Implement a minimal CapsuleRegistration that:
+  - Declares a `Manifest` property of type `CapsuleManifest` (§6), with:
+      - `Status: CapsuleStatus.Stub`  ← all new capsules start as Stub
+      - `HttpRoutes`, `PublishedEvents`, and `ConsumedEvents` all empty (fill in as work proceeds)
   - Registers all internal dependencies with the DI container
+  - Skips registration (returns early) if `Status == CapsuleStatus.Disabled`
+  - Uses stub repository implementations (not real infrastructure) while Status is Stub
+  - Registers the manifest via `services.AddSingleton(Manifest)` so the host can discover it
   - Exposes no internal types to the outside
   - Accepts IConfiguration if environment-specific config is needed
 
 Step 3 — Create one end-to-end example:
   - A single Create command (CreateXxxCommand + CreateXxxHandler)
-  - Its validator (CreateXxxValidator)
-  - Its repository interface (IXxxRepository) and implementation stub
-  - One unit test for the handler
+  - Use a `[RequiresRole("...")]` attribute on the **command class** (not the handler) for authorization — `AuthorizationBehavior` reads from TRequest at runtime (§18)
+  - Its validator (CreateXxxValidator) — will be auto-discovered by ValidationBehavior (§18)
+  - Its repository interface (IXxxRepository) and stub implementation
+  - One unit test for the handler (test domain logic only; authorization is tested at behavior level)
   - One unit test for the validator
 
 Step 4 — Register the capsule in the host application's startup file by calling CapsuleRegistration only. Do not expose any internal type to the host.

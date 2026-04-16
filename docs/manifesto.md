@@ -143,6 +143,47 @@ Examples of what belongs here:
 
 **The decision rule:** if no other capsule will ever reference it, it stays local. The moment another capsule needs to see it — even read-only — it moves to `/Shared/Contracts` and goes through Contract Agent review.
 
+### Ownership Table
+
+| What it is | Where it lives | Owner |
+|---|---|---|
+| Repository interface | Capsule-local `/Contracts` | Capsule |
+| Internal validator interface | Capsule-local `/Contracts` | Capsule |
+| Domain event (cross-capsule) | `/Shared/Contracts/Events` | System (Contract Agent) |
+| Read interface consumed by another capsule | `/Shared/Contracts/Interfaces` | System (Contract Agent) |
+| Ambient host service (auth, logging, user context) | `/Shared/Contracts/Interfaces` | Host / Infrastructure |
+
+### The IXxxContext Anti-Pattern
+
+A common drift is creating context interfaces in `/Shared/Contracts` that are really capsule-owned read surfaces masquerading as ambient services:
+
+```csharp
+// BAD — IAccountContext in Shared/Contracts is a capsule leaking its internals
+public interface IAccountContext
+{
+    Task<string?> GetAccountNameAsync(Guid accountId);
+    Task<bool> AccountExistsAsync(Guid accountId);
+}
+```
+
+`IAccountContext` is not ambient infrastructure — it is `AccountManagement`'s data, accessed by name. As more capsules need more fields, this interface grows and becomes a dumping ground that couples everything.
+
+**The correct resolution:** replace it with a named, purposeful reader interface that makes the data ownership explicit:
+
+```csharp
+// GOOD — named reader interface in Shared/Contracts/Interfaces, implemented by AccountManagement
+public interface IAccountSummaryReader
+{
+    Task<AccountSummary?> GetByIdAsync(Guid accountId);
+}
+
+public record AccountSummary(Guid Id, string Name, bool IsActive);
+```
+
+`AccountManagement` implements and registers `IAccountSummaryReader`. Any capsule that needs fresh account data declares a dependency on `IAccountSummaryReader`, not on `IAccountContext`. Each new data need gets a new purpose-built interface — not a growing omnibus context.
+
+> **The rule:** `/Shared/Contracts` contains only two categories — (1) events that any capsule may publish or consume, and (2) interfaces the host provides to all capsules as ambient services (e.g., `ICurrentUser`, `IEventPublisher`). Capsule-owned data never enters `/Shared/Contracts` as a context object. It enters only as a named, versioned reader interface with explicit ownership.
+
 ---
 
 ## 6. The Capsule Contract
@@ -175,6 +216,59 @@ External callers know the capsule exists. They do not know how it works.
 
 Together these three form the complete contract. If something is not a registered dependency, a declared endpoint, or a published event — it is internal and must not be referenced from outside the capsule.
 
+### The Capsule Manifest
+
+A comment in `CapsuleRegistration.cs` describing the public surface is invisible to tooling, to the host, and to other engineers. As the system grows, these comments drift from reality.
+
+CAPSULE replaces the comment with a **manifest object** — a structured, machine-readable declaration of what the capsule exposes. Every capsule's `CapsuleRegistration` returns a `CapsuleManifest`:
+
+```csharp
+// In /Shared/Contracts
+public enum CapsuleStatus { Active, Stub, Disabled }
+
+public record CapsuleManifest(
+    string Name,
+    CapsuleStatus Status,
+    IReadOnlyList<string> HttpRoutes,
+    IReadOnlyList<Type> PublishedEvents,
+    IReadOnlyList<Type> ConsumedEvents);
+```
+
+`CapsuleStatus` is described fully in §19. Including it here ensures every manifest is lifecycle-aware from day one.
+
+```csharp
+// /Features/OrderProcessing/CapsuleRegistration.cs
+public static class OrderProcessingCapsule
+{
+    public static CapsuleManifest Manifest => new(
+        Name: "OrderProcessing",
+        Status: CapsuleStatus.Active,
+        HttpRoutes: ["POST /orders", "GET /orders/{id}"],
+        PublishedEvents: [typeof(OrderCreatedEvent)],
+        ConsumedEvents: [typeof(PaymentSucceededEvent), typeof(PaymentFailedEvent)]);
+
+    public static IServiceCollection AddOrderProcessing(
+        this IServiceCollection services,
+        IConfiguration config)
+    {
+        // internal wiring ...
+        services.AddSingleton(Manifest);  // register manifest for host discovery
+        return services;
+    }
+}
+```
+
+The host collects all registered manifests and can surface them via a `/capsules` health or discovery endpoint:
+
+```csharp
+// Program.cs
+app.MapGet("/capsules", (IEnumerable<CapsuleManifest> manifests) => Results.Ok(manifests));
+```
+
+This gives the host, tooling, and the Architect Agent a live, accurate view of the system's public surface — not a comment that may have drifted.
+
+> **The rule:** every capsule's `CapsuleRegistration` must declare a `Manifest` property. A capsule with no declared manifest has an unverified public surface. The Bootstrap Agent (Tier 1b) scaffolds the manifest at capsule creation time. The Architect Agent may diff manifests between commits to detect undeclared surface additions.
+
 ---
 
 ## 7. Event-Driven Cross-Capsule Communication
@@ -182,7 +276,7 @@ Together these three form the complete contract. If something is not a registere
 When `OrderProcessing` completes an order, it does not call `BillingEngine.Charge()`. It publishes:
 
 ```csharp
-await _publisher.Publish(new OrderCreatedEvent(orderId, customerId, total));
+await _publisher.PublishAsync(new OrderCreatedEvent(orderId, customerId, total));
 ```
 
 `BillingEngine` listens for `OrderCreatedEvent` and handles it independently. Neither capsule knows the other exists. Both can evolve, fail, or be replaced in isolation.
@@ -194,6 +288,18 @@ This is the **primary mechanism** for keeping delivery velocity high — teams o
 Events solve write-side communication well, but a real question arises on the read side: *What if `BillingEngine` needs to read current order state — not just react to it?*
 
 CAPSULE defines three acceptable patterns for this, in order of preference:
+
+**Decision tree — choose the right pattern:**
+
+```
+Does the consuming capsule need the data right now (synchronous read)?
+├─► NO  → Use Pattern 1: project a local read model via events
+└─► YES → Is eventual consistency acceptable (staleness of milliseconds)?
+           ├─► YES → Use Pattern 1 anyway (preferred)
+           └─► NO  → Is this a one-capsule read or a multi-capsule aggregation?
+                      ├─► One capsule      → Use Pattern 2: shared contract interface
+                      └─► Multi-capsule    → Use Pattern 3: dedicated query capsule
+```
 
 **1. Project into a local read model (preferred)**
 
@@ -209,7 +315,31 @@ public class OrderSummaryForBilling
 }
 ```
 
+The event handler that builds this projection lives in `BillingEngine`'s `/Application` folder:
+
+```csharp
+// /Features/BillingEngine/Application/ProjectOrderForBillingHandler.cs
+public class ProjectOrderForBillingHandler : IEventHandler<OrderCreatedEvent>
+{
+    private readonly IBillingReadStore _store;
+
+    public ProjectOrderForBillingHandler(IBillingReadStore store) => _store = store;
+
+    public async Task Handle(OrderCreatedEvent evt, CancellationToken ct)
+    {
+        await _store.UpsertOrderSummaryAsync(new OrderSummaryForBilling
+        {
+            OrderId = evt.OrderId,
+            Total = evt.Total,
+            CustomerId = evt.CustomerId
+        }, ct);
+    }
+}
+```
+
 This keeps capsules fully decoupled. The tradeoff is eventual consistency — the billing read model may lag by milliseconds. For most SaaS workflows, this is acceptable.
+
+This handler is registered in `BillingEngine`'s own `CapsuleRegistration` — not in the host, not in `OrderProcessing`. `OrderProcessing` has no knowledge that this handler exists.
 
 **2. Query via a shared contract interface (when freshness is required)**
 
@@ -232,6 +362,69 @@ The consuming capsule depends only on the interface, never on the concrete imple
 When multiple capsules need to join or aggregate data for reporting, extract a dedicated `ReportingAnalytics` capsule that subscribes to all relevant events and owns a purpose-built read model. This capsule has no write responsibilities — its only job is to serve queries.
 
 > **The rule:** A capsule may never import or directly query another capsule's data layer. If you need cross-capsule data, choose one of the three patterns above. Direct database access across capsule boundaries is treated as a boundary violation equal in severity to a direct code reference.
+
+---
+
+## 7b. Event Consumer Pattern
+
+Publishing events (§7) is one half of the contract. This section defines the other half: who consumes an event, where that handler lives, how it is registered, and what happens when it fails.
+
+### Where Event Handlers Live
+
+An event handler belongs to the **consuming capsule**, under its own `/Application` folder. The handler file name follows the convention `Handle<EventName>Handler.cs`:
+
+```
+/Features/BillingEngine
+  /Application
+    HandleOrderCreatedHandler.cs      ← consumes OrderCreatedEvent
+    ProjectOrderForBillingHandler.cs  ← projects OrderCreatedEvent to local read model
+```
+
+No capsule may declare a handler for an event it does not "care about" in a business sense. If a handler exists, there is a business reason for it, and it belongs in the capsule that owns that reason.
+
+### Handler Registration
+
+Each capsule registers its own event handlers inside its `CapsuleRegistration`. The host does not scan for or manually register individual handlers:
+
+```csharp
+// /Features/BillingEngine/CapsuleRegistration.cs
+public static IServiceCollection AddBillingEngine(
+    this IServiceCollection services,
+    IConfiguration config)
+{
+    // internal wiring
+    services.AddScoped<IChargeRepository, ChargeRepository>();
+    services.AddScoped<IBillingReadStore, BillingReadStore>();
+
+    // event handlers — registered by the capsule that owns them
+    services.AddScoped<IEventHandler<OrderCreatedEvent>, HandleOrderCreatedHandler>();
+    services.AddScoped<IEventHandler<OrderCreatedEvent>, ProjectOrderForBillingHandler>();
+
+    return services;
+}
+```
+
+The host's event dispatcher resolves all registered `IEventHandler<TEvent>` implementations for a given event type and invokes them. It does not need to know which capsules registered which handlers.
+
+### Transactional Semantics
+
+CAPSULE draws a hard line between two delivery modes, and capsule authors must know which one they are in:
+
+| Mode | Semantics | When to use |
+|---|---|---|
+| **In-process (synchronous)** | Handler runs in the same thread, same Unit of Work as the publisher. If the handler throws, the whole transaction rolls back — including the publisher's write. | Only when the handler's outcome is part of the same transaction boundary (rare). |
+| **In-process (fire-and-forget)** | Handler runs after the publisher's transaction commits. Handler failure does not roll back the publisher's write. Events may be lost if the process crashes between commit and handler execution. | Most in-process event use cases. Simple, low-risk. |
+| **Outbox / distributed** | Publisher writes the event to an outbox table in the same transaction. A relay process delivers it. Handler runs in a separate transaction. At-least-once delivery. | When reliability > simplicity, or when crossing process boundaries. |
+
+> **The default in CAPSULE is fire-and-forget in-process.** `InProcessEventPublisher` dispatches handlers after the publisher's `SaveChanges` call. If the handler throws, the event is logged and dropped — the originating write is not rolled back.
+
+If a capsule requires guaranteed delivery (e.g., billing must always receive payment events), it should declare this requirement explicitly and the Architect Agent will evaluate whether an outbox is warranted.
+
+### Failure Semantics
+
+- **Handler failure does not roll back the publisher's transaction.** The order was created; the billing handler failing does not un-create the order.
+- **Handlers must be idempotent.** With at-least-once delivery (outbox mode), a handler may be called more than once for the same event. Handlers must handle this gracefully — typically by checking whether the operation has already been applied before executing.
+- **A handler that consistently fails should produce a dead-letter entry**, not silent data loss. `/Shared/Infrastructure/Messaging` owns the dead-letter mechanism. Capsule handlers do not implement their own retry logic.
 
 ---
 
@@ -455,21 +648,29 @@ Each capsule's handlers receive `ICurrentUser` via dependency injection. Authori
 
 ### Authorization Policy Placement
 
-Authorization policy enforcement lives inside the capsule's `/Application` layer, not at the API boundary. This ensures that regardless of how the handler is invoked (HTTP, event, background job), the authorization check always runs.
+Authorization policy enforcement lives in the **pipeline**, not in individual handlers and not at the API boundary. This ensures that regardless of how the handler is invoked (HTTP, event, background job), the authorization check always runs — and that handlers contain only domain logic.
+
+Capsule handlers declare their required roles via a `[RequiresRole]` attribute on the **command/request type**. The `AuthorizationBehavior` pipeline behavior (§18) reads these attributes and enforces them before the handler executes:
 
 ```csharp
-public class CreateOrderHandler
-{
-    private readonly ICurrentUser _currentUser;
+// The command declares what roles are required
+[RequiresRole("OrderManager")]
+public record CreateOrderCommand(string CustomerId, IEnumerable<Item> Items) : IRequest<Guid>;
 
-    public async Task Handle(CreateOrderCommand command)
+// The handler contains only domain logic — no manual auth checks
+public class CreateOrderHandler : IRequestHandler<CreateOrderCommand, Guid>
+{
+    public async Task<Guid> Handle(CreateOrderCommand command, CancellationToken ct)
     {
-        if (!_currentUser.IsInRole("OrderManager"))
-            throw new ForbiddenException();
-        // ... proceed
+        var order = Order.Create(command.CustomerId, MapItems(command.Items));
+        await _repository.AddAsync(order, ct);
+        await _publisher.PublishAsync(new OrderCreatedEvent(...));
+        return order.Id;
     }
 }
 ```
+
+A handler that contains `_currentUser.IsInRole(...)` is a code-review finding — that check belongs in the pipeline behavior, not in domain logic.
 
 ### Multi-Tenancy
 
@@ -503,3 +704,222 @@ The event envelope structure in `/Shared/Infrastructure/Messaging` should includ
 Capsules own their own domain metrics. `OrderProcessing` tracks order throughput and validation failure rates. `BillingEngine` tracks payment success rates and retry counts. These metrics are registered in `CapsuleRegistration` and emitted by capsule handlers — not by shared middleware.
 
 The naming convention for capsule metrics: `{capsule_name}.{metric_name}` (e.g., `order_processing.orders_created_total`).
+
+---
+
+## 18. Pipeline Behaviors
+
+Cross-cutting concerns — authorization checks, input validation, structured logging — must not be re-implemented manually inside every handler. If each handler wires its own auth check and validation call, the pattern diverges across capsules over time, is untestable in isolation, and adds noise that obscures business logic.
+
+CAPSULE uses **pipeline behaviors** for this. A pipeline behavior wraps every command/query handler and runs before or after the handler body. Behaviors are registered once, globally, in the host application — capsule handlers contain only domain logic.
+
+### Standard Behaviors
+
+Three behaviors are provided in `/Shared/Infrastructure/Behaviors/` and registered for every handler:
+
+**AuthorizationBehavior** — reads `[RequiresRole("...")]` attributes from the **command/request type** (`TRequest`), evaluates them against `ICurrentUser`, and throws `ForbiddenException` before the handler body executes. The attribute is placed on the command class, not on the handler class — this is because the pipeline behavior only has access to `TRequest` at runtime. Capsule handlers do not check `_currentUser.IsInRole(...)` directly.
+
+```csharp
+// The command declares required roles:
+[RequiresRole("OrderManager")]
+public record CreateOrderCommand(string CustomerId, IEnumerable<Item> Items) : IRequest<Guid>;
+
+// /Shared/Infrastructure/Behaviors/AuthorizationBehavior.cs
+public class AuthorizationBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+    where TRequest : notnull
+{
+    private readonly ICurrentUser _currentUser;
+
+    public async Task<TResponse> Handle(
+        TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken ct)
+    {
+        var requiredRoles = typeof(TRequest)
+            .GetCustomAttributes(typeof(RequiresRoleAttribute), inherit: true)
+            .Cast<RequiresRoleAttribute>()
+            .Select(a => a.Role);
+
+        foreach (var role in requiredRoles)
+        {
+            if (!_currentUser.IsInRole(role))
+                throw new ForbiddenException($"Role '{role}' is required.");
+        }
+
+        return await next();
+    }
+}
+```
+
+**ValidationBehavior** — discovers all `IValidator<TRequest>` implementations for the command/query type, runs them, and throws `ValidationException` with collected errors before the handler body executes. Capsule validators remain in the capsule's `/Validation` folder; the behavior wires them in automatically.
+
+```csharp
+// /Shared/Infrastructure/Behaviors/ValidationBehavior.cs
+public class ValidationBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+    where TRequest : IRequest<TResponse>
+{
+    private readonly IEnumerable<IValidator<TRequest>> _validators;
+
+    public async Task<TResponse> Handle(
+        TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken ct)
+    {
+        var failures = _validators
+            .Select(v => v.Validate(request))
+            .SelectMany(r => r.Errors)
+            .Where(f => f != null)
+            .ToList();
+
+        if (failures.Count > 0)
+            throw new ValidationException(failures);
+
+        return await next();
+    }
+}
+```
+
+**LoggingBehavior** — logs the start and completion (or failure) of every handler with `CapsuleName`, `RequestType`, `CorrelationId`, and duration. Capsule handlers do not call `_logger.LogInformation(...)` for entry/exit.
+
+### Registration in the Host
+
+All three behaviors are registered once in the host application, not in individual capsule registrations:
+
+```csharp
+// Program.cs (or host startup)
+builder.Services.AddMediatR(cfg =>
+{
+    cfg.RegisterServicesFromAssemblies(AppDomain.CurrentDomain.GetAssemblies());
+    cfg.AddBehavior(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>));
+    cfg.AddBehavior(typeof(IPipelineBehavior<,>), typeof(ValidationBehavior<,>));
+    cfg.AddBehavior(typeof(IPipelineBehavior<,>), typeof(AuthorizationBehavior<,>));
+});
+```
+
+### What Capsule Handlers Look Like With Behaviors
+
+A handler that previously mixed infrastructure ceremony with domain logic becomes purely domain logic:
+
+```csharp
+// BEFORE — manual ceremony in the handler
+public async Task<Guid> Handle(CreateOrderCommand command, CancellationToken ct)
+{
+    if (!_currentUser.IsInRole("OrderManager"))
+        throw new ForbiddenException();
+
+    var validation = _validator.Validate(command);
+    if (!validation.IsValid)
+        throw new ValidationException(validation.Errors);
+
+    var order = Order.Create(command.CustomerId, items);
+    await _repository.AddAsync(order, ct);
+    await _publisher.PublishAsync(new OrderCreatedEvent(...));
+    return order.Id;
+}
+
+// AFTER — [RequiresRole] on command, validator in /Validation; handler is domain logic only
+[RequiresRole("OrderManager")]
+public record CreateOrderCommand(string CustomerId, IEnumerable<Item> Items) : IRequest<Guid>;
+
+public async Task<Guid> Handle(CreateOrderCommand command, CancellationToken ct)
+{
+    var order = Order.Create(command.CustomerId, MapItems(command.Items));
+    await _repository.AddAsync(order, ct);
+    await _publisher.PublishAsync(new OrderCreatedEvent(order.Id, order.CustomerId, order.Total, order.CreatedAt));
+    return order.Id;
+}
+```
+
+> **The rule:** capsule handlers must not perform explicit role checks or call validators directly. These are pipeline concerns. A handler that contains `IsInRole(...)` or a manual `validator.Validate(...)` call is a code-review finding. `[RequiresRole]` is placed on the **command/request class**, not on the handler class — because `AuthorizationBehavior` resolves attributes from `TRequest` at runtime. The Bootstrap Agent scaffolds new handlers without ceremony; the Implement Agent must not add it.
+
+---
+
+## 19. Capsule Lifecycle
+
+As a system matures, some capsules will be fully implemented, others will be stubs, and occasionally capsules need to be disabled in a specific environment or configuration. Without a lifecycle concept, stub capsules silently register partial services, throw runtime errors, or get removed by commenting out lines in `Program.cs`.
+
+CAPSULE defines a lightweight lifecycle that makes each capsule's status explicit and host-visible.
+
+### CapsuleStatus
+
+Each capsule declares its current status as part of its `CapsuleRegistration`:
+
+```csharp
+// In /Shared/Contracts
+public enum CapsuleStatus { Active, Stub, Disabled }
+
+public record CapsuleManifest(
+    string Name,
+    CapsuleStatus Status,
+    IReadOnlyList<string> HttpRoutes,
+    IReadOnlyList<Type> PublishedEvents,
+    IReadOnlyList<Type> ConsumedEvents);
+```
+
+A capsule sets its own status honestly:
+
+```csharp
+// /Features/ContactManagement/CapsuleRegistration.cs
+public static class ContactManagementCapsule
+{
+    public static CapsuleManifest Manifest => new(
+        Name: "ContactManagement",
+        Status: CapsuleStatus.Stub,          // ← explicitly declared
+        HttpRoutes: [],
+        PublishedEvents: [],
+        ConsumedEvents: []);
+
+    public static IServiceCollection AddContactManagement(
+        this IServiceCollection services,
+        IConfiguration config)
+    {
+        if (Manifest.Status == CapsuleStatus.Disabled)
+            return services;  // register nothing
+
+        if (Manifest.Status == CapsuleStatus.Stub)
+        {
+            // register stub implementations only — no real infrastructure wiring
+            services.AddSingleton<IContactRepository, StubContactRepository>();
+            return services;
+        }
+
+        // full registration for Active capsules
+        services.AddScoped<IContactRepository, ContactRepository>();
+        // ...
+        return services;
+    }
+}
+```
+
+### Host Health Endpoint
+
+The host aggregates all registered manifests and exposes them via the `/capsules` endpoint (defined in §6):
+
+```json
+GET /capsules
+[
+  { "name": "OrderProcessing",    "status": "Active",   "httpRoutes": ["POST /orders", "GET /orders/{id}"], ... },
+  { "name": "BillingEngine",      "status": "Active",   ... },
+  { "name": "ContactManagement",  "status": "Stub",     "httpRoutes": [], ... },
+  { "name": "FraudDetection",     "status": "Disabled", ... }
+]
+```
+
+This gives operators a live view of which capsules are functional, which are stubs, and which are turned off — without reading `Program.cs`.
+
+### Configuration-Driven Disable
+
+A capsule can be disabled via configuration without touching code:
+
+```json
+// appsettings.json
+{
+  "Capsules": {
+    "FraudDetection": { "Enabled": false }
+  }
+}
+```
+
+```csharp
+// CapsuleRegistration reads the configuration and overrides status:
+var enabled = config.GetValue<bool>("Capsules:FraudDetection:Enabled", defaultValue: true);
+if (!enabled) return services;
+```
+
+> **The rule:** stub capsules must register only stub implementations — no real database connections, no outbound HTTP calls. This ensures that a `Stub` capsule cannot fail at runtime due to missing infrastructure that was never provisioned for it. The Bootstrap Agent scaffolds every new capsule as `Status: Stub` with an empty stub repository. Promoting to `Active` is a deliberate step, not the default.
